@@ -38,6 +38,7 @@ docker compose up -d
 ## Changelog
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
+- **v1.0.2 (2026-12-03):** Added built-in GitHub update checker and one-click atomic self-updater inside Settings.
 - **v1.0.1 (2026-11-27):** Added 60s background sweep thread, fixed 5-minute health retest timer crash, and added in-app Changelog modal + GitHub link.
 - **v1.0.0 (2026-11-26):** Initial release.
 

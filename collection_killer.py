@@ -1,7 +1,81 @@
-VERSION = "v1.0.1"
-import os, json, html, math, time, hashlib, threading, urllib.request, urllib.parse
+VERSION = "v1.0.2"
+GITHUB_RAW_URL = "https://githubusercontent.com"
+import os, re, ssl, json, html, math, time, socket, http.client, hashlib, threading, urllib.request, urllib.parse
 _retry_timer = None
 _sweep_lock = threading.Lock()
+_update_state = {"latest": "", "available": False, "checked": 0.0, "error": ""}
+
+def _fetch_github_raw():
+    try:
+        req = urllib.request.Request(f"{GITHUB_RAW_URL}?t={int(time.time())}", headers={"Cache-Control": "no-cache", "User-Agent": "CollectionBlockarr"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            if resp.status == 200:
+                return resp.read().decode("utf-8", errors="replace")
+    except Exception:
+        pass
+    try:
+        ip = socket.getaddrinfo("github.com", 443)[0][4][0]
+    except Exception:
+        ip = "140.82.114.4"
+    sock = socket.create_connection((ip, 443), timeout=12)
+    ssock = ssl.create_default_context().wrap_socket(sock, server_hostname="github.com")
+    conn = http.client.HTTPSConnection("github.com", 443, timeout=12)
+    conn.sock = ssock
+    try:
+        conn.request("GET", f"/MoreBloodWine/CollectionBlockarr/blob/main/collection_killer.py?t={int(time.time())}", headers={
+            "Host": "github.com",
+            "Cache-Control": "no-cache",
+            "User-Agent": "Mozilla/5.0"
+        })
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"HTTP {resp.status}")
+        page = resp.read().decode("utf-8", errors="replace")
+        m = re.search(r"<script[^>]*data-target=\"react-app\.embeddedData\"[^>]*>(.*?)</script>", page, re.S)
+        if not m:
+            raise RuntimeError("No embedded data")
+        d = json.loads(m.group(1))
+        lines = d["payload"]["codeViewBlobLayoutRoute.StyledBlob"]["rawLines"]
+        return "\n".join(lines) + "\n"
+    finally:
+        conn.close()
+
+def _parse_ver(v):
+    nums = [int(x) for x in re.findall(r"\d+", str(v or ""))]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums[:3])
+
+def check_github_update():
+    try:
+        raw = _fetch_github_raw()
+        m = re.search(r"^VERSION\s*=\s*[\"\']([^\"\']+)[\"\']", raw, re.M)
+        if not m:
+            _update_state.update({"error": "Could not parse remote version", "checked": time.time()})
+            return False, "Could not parse remote version"
+        remote_v = m.group(1).strip()
+        avail = _parse_ver(remote_v) > _parse_ver(VERSION)
+        _update_state.update({"latest": remote_v, "available": avail, "checked": time.time(), "error": ""})
+        return True, remote_v
+    except Exception as e:
+        _update_state.update({"error": str(e), "checked": time.time()})
+        return False, str(e)
+
+def apply_github_update():
+    try:
+        raw = _fetch_github_raw()
+        if "class Handler" not in raw or "VERSION" not in raw:
+            return False, "Downloaded file failed sanity check"
+        compile(raw, "collection_killer.py", "exec")
+        target = os.path.abspath(__file__)
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(raw)
+        os.replace(tmp, target)
+        threading.Timer(1.0, lambda: os._exit(0)).start()
+        return True, "Updated"
+    except Exception as e:
+        return False, str(e)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 
@@ -305,6 +379,14 @@ class Handler(BaseHTTPRequestHandler):
             toast = '<div class="toast">Blocklist imported — click Clean Now to sweep library.</div>'
         elif "imp_err" in params:
             toast = '<div class="warn">Invalid JSON list — paste a valid JSON array like ["Collection A"].</div>'
+        elif "upd_ok" in params:
+            toast = f'<div class="toast">Update check complete — {_update_state["latest"] or VERSION} is latest.</div>'
+        elif "upd_avail" in params:
+            toast = f'<div class="warn">Update available on GitHub: <strong>{html.escape(_update_state["latest"])}</strong> — open Settings to install.</div>'
+        elif "upd_err" in params:
+            toast = '<div class="warn">Update check/install failed — verify internet access to GitHub.</div>'
+        elif "updating" in params:
+            toast = '<div class="toast">Update downloaded &amp; verified — restarting container...</div>'
         else:
             toast = ""
         warn = '<div class="warn">API key required — click Settings to add your Jellyfin API key.</div>' if not saved_key else ""
@@ -345,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
         page_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAmUlEQVR4nO3WwQ2AIAwFUKZgX3ZxLEcx0YsmDdHaT/vh0kOP5L/QllBqrefKKglIADvgaG0MULZ9uGT4MsAT7gZA/bzPWMMpACQ8HICGwwCt7zJcG0wK4C88HIBcOxVg6TkNYN5zBgDa82gAvOdewNe0W8JDASPhLoCsfs+nAt4emWmA/tqXAbTBRD8pMEAbTDpgRiUgAQm4ABKAHFeilajbAAAAAElFTkSuQmCC"><title>CollectionBlockarr</title>
 <style>*{{box-sizing:border-box;margin:0;padding:0}}body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#101010;color:#f0f0f0;display:flex;flex-direction:column;align-items:center;padding:40px 16px}}.topbar{{width:100%;max-width:580px;display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin-bottom:24px}}.top-actions{{display:flex;flex-wrap:wrap;gap:8px;width:100%}}h1{{color:#00a4dc;font-size:2rem;font-weight:700}}.top-actions{{display:flex;gap:8px}}.settings-toggle{{display:inline-flex;align-items:center;justify-content:center;font-family:inherit;line-height:1.2;display:inline-flex;align-items:center;justify-content:center;font-family:inherit;line-height:1.2;background:#1c1c1c;color:#aaa;border:1px solid #2e2e2e;border-radius:6px;padding:6px 12px;font-size:.8rem;cursor:pointer;text-decoration:none;text-decoration:none}}.settings-toggle:hover{{color:#fff;border-color:#00a4dc}}.status-bar{{width:100%;max-width:580px;display:flex;flex-direction:column;background:#161616;border:1px solid #262626;border-radius:8px;padding:10px 12px;margin-bottom:16px;gap:8px}}.status-top{{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px}}.pills{{display:flex;flex-wrap:wrap;gap:6px}}.pill{{font-size:.75rem;font-weight:600;padding:3px 8px;border-radius:5px}}.pill.ok{{background:#152e20;color:#68d391;border:1px solid #276749}}.pill.bad{{background:#361818;color:#fc8181;border:1px solid #742a2a}}.pill.idle{{background:#222;color:#888;border:1px solid #333}}.btn-test{{background:#242424;color:#00a4dc;border:1px solid #333;border-radius:5px;padding:4px 10px;font-size:.75rem;font-weight:600;text-decoration:none;white-space:nowrap}}.btn-test:hover{{background:#2e2e2e}}.settings-panel{{display:{panel_display};background:#181818;border:1px solid #2a2a2a;border-radius:8px;padding:14px;width:100%;max-width:580px;margin-bottom:18px}}.settings-row{{display:flex;gap:8px}}.settings-row input{{margin-bottom:0;padding:8px 12px;font-size:.85rem}}.btn-save{{background:#2b2b2b;color:#00a4dc;border:1px solid #3a3a3a;border-radius:6px;padding:8px 14px;font-size:.85rem;font-weight:600;cursor:pointer}}.toast{{width:100%;max-width:580px;background:#163020;border:1px solid #276749;color:#9ae6b4;padding:8px 14px;border-radius:6px;font-size:.85rem;margin-bottom:16px;text-align:center}}.warn{{width:100%;max-width:580px;background:#362912;border:1px solid #744210;color:#fbd38d;padding:8px 14px;border-radius:6px;font-size:.85rem;margin-bottom:16px;text-align:center}}.card{{background:#1c1c1c;border:1px solid #2a2a2a;border-radius:10px;padding:22px;width:100%;max-width:580px;margin-bottom:32px}}label{{display:block;font-size:.9rem;color:#d0d0d0;margin-bottom:8px}}select,input[type="text"]{{width:100%;padding:11px 14px;border-radius:6px;border:1px solid #333;background:#141414;color:#d0d0d0;font-size:.9rem;margin-bottom:14px;outline:none}}select:focus,input[type="text"]:focus{{border-color:#00a4dc}}.btn-primary{{width:100%;padding:12px;border:none;border-radius:6px;background:#0095d5;color:#fff;font-size:1rem;font-weight:600;cursor:pointer}}.btn-primary:hover{{background:#00a4dc}}.list-section{{background:#1c1c1c;border:1px solid #2a2a2a;border-radius:10px;padding:22px;width:100%;max-width:580px}}.list-title{{font-size:.9rem;font-weight:400;color:#d0d0d0;margin-bottom:14px}}.item-row{{display:flex;justify-content:space-between;align-items:center;background:#141414;border:1px solid #2a2a2a;border-radius:8px;padding:10px 14px;margin-bottom:10px;font-size:.9rem;color:#d0d0d0}}.btn-remove{{background:#c94a4a;color:#fff;border:none;border-radius:5px;padding:7px 10px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}}.empty{{color:#777;text-align:center;padding:20px;background:#141414;border-radius:8px}}.pagination{{display:flex;justify-content:space-between;align-items:center;margin-top:18px}}.page-btn{{background:#262626;color:#e0e0e0;text-decoration:none;padding:8px 16px;border-radius:6px;font-size:.9rem;border:1px solid #333}}.page-btn.disabled{{background:#181818;color:#555;border-color:#222;pointer-events:none}}.page-info{{font-size:.9rem;color:#ccc}}.modal-bg{{display:none;position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:999;align-items:center;justify-content:center;padding:16px}}.modal-box{{background:#1c1c1c;border:1px solid #2e2e2e;border-radius:10px;max-width:520px;width:100%;padding:22px;position:relative;box-shadow:0 12px 32px rgba(0,0,0,.65)}}.modal-close{{position:absolute;top:14px;right:14px;background:#262626;color:#aaa;border:1px solid #333;border-radius:6px;width:28px;height:28px;font-size:1.1rem;line-height:1;cursor:pointer}}.modal-close:hover{{color:#fff;border-color:#00a4dc}}</style></head>
 <body>
-<div class="topbar"><h1>CollectionBlockarr <span style="font-size:.72rem;font-weight:500;color:#777;background:#1c1c1c;border:1px solid #2e2e2e;border-radius:5px;padding:2px 7px;vertical-align:middle;margin-left:6px">{VERSION}</span></h1><div class="top-actions"><a href="https://github.com/MoreBloodWine/CollectionBlockarr" target="_blank" rel="noopener" class="settings-toggle" style="text-decoration:none">GitHub</a><button type="button" class="settings-toggle" onclick="toggleChangelog()">Changelog</button><button type="button" class="settings-toggle" onclick="toggleAbout()">About</button><button type="button" class="settings-toggle" onclick="toggleSettings()">Settings</button>{logout_btn}</div></div>
+<div class="topbar"><h1>CollectionBlockarr <span style="font-size:.72rem;font-weight:500;color:#777;background:#1c1c1c;border:1px solid #2e2e2e;border-radius:5px;padding:2px 7px;vertical-align:middle;margin-left:6px">{VERSION}</span>{' <span onclick="toggleSettings()" style="cursor:pointer;font-size:.72rem;font-weight:600;color:#fbd38d;background:#362912;border:1px solid #744210;border-radius:5px;padding:2px 7px;vertical-align:middle;margin-left:4px">Update Available</span>' if _update_state.get("available") else ""}</h1><div class="top-actions"><a href="https://github.com/MoreBloodWine/CollectionBlockarr" target="_blank" rel="noopener" class="settings-toggle" style="text-decoration:none">GitHub</a><button type="button" class="settings-toggle" onclick="toggleChangelog()">Changelog</button><button type="button" class="settings-toggle" onclick="toggleAbout()">About</button><button type="button" class="settings-toggle" onclick="toggleSettings()">Settings</button>{logout_btn}</div></div>
 {status_bar}
 <div id="settings-panel" class="settings-panel">
 <form method="POST" action="/settings" style="margin:0">
@@ -369,13 +451,21 @@ class Handler(BaseHTTPRequestHandler):
 <button type="submit" class="btn-save" style="width:100%">Import &amp; Merge</button>
 </form>
 </div>
+<div style="border-top:1px solid #262626;margin-top:14px;padding-top:12px">
+<label style="font-size:.8rem;color:#aaa;margin-bottom:6px">App Updates (GitHub)</label>
+<div style="font-size:.78rem;color:#888;margin-bottom:8px">Installed: <strong style="color:#d0d0d0">{VERSION}</strong> &bull; Latest: <strong style="color:{'#fbd38d' if _update_state.get('available') else '#d0d0d0'}">{html.escape(_update_state.get("latest") or "Not checked")}</strong></div>
+<div style="display:flex;gap:8px">
+<form method="POST" action="/check-update" style="margin:0;flex:1"><button type="submit" class="btn-save" style="width:100%">Check for Updates</button></form>
+{'<form method="POST" action="/apply-update" style="margin:0;flex:1"><button type="submit" class="btn-save" style="width:100%;background:#152e20;color:#68d391;border-color:#276749">Update Now</button></form>' if _update_state.get("available") else ""}
+</div>
+</div>
 </div>
 <div id="cl-modal" class="modal-bg" style="display:none" onclick="if(event.target===this){{renderClPage(1);toggleChangelog()}}">
 <div class="modal-box" style="max-width:680px">
 <button type="button" class="modal-close" onclick="renderClPage(1);toggleChangelog()" title="Close">&times;</button>
 <h2 style="color:#00a4dc;font-size:1.15rem;margin-bottom:12px">Changelog</h2>
 <div id="cl-list" style="font-size:.86rem;line-height:1.6;color:#ccc;min-height:295px">
-<div class="cl-entry" style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #2a2a2a"><strong style="color:#fff">v1.0.1</strong> <span style="color:#777;font-size:.78rem">(2026-11-27)</span><br>&bull; Added background sweep thread (every 60s) with thread-safe sweep lock so scheduled Jellyfin scans never leave blocked collections behind.<br>&bull; Fixed missing <code>threading</code> / <code>_retry_timer</code> crash in 5-minute health retest.<br>&bull; Added in-app Changelog modal and direct GitHub link in top bar.</div>
+<div class="cl-entry" style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #2a2a2a"><strong style="color:#fff">v1.0.2</strong> <span style="color:#777;font-size:.78rem">(2026-12-03)</span><br>&bull; Added built-in GitHub update checker and one-click atomic self-updater inside Settings (plus conditional header badge when an update is available).</div><div class="cl-entry" style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #2a2a2a"><strong style="color:#fff">v1.0.1</strong> <span style="color:#777;font-size:.78rem">(2026-11-27)</span><br>&bull; Added background sweep thread (every 60s) with thread-safe sweep lock so scheduled Jellyfin scans never leave blocked collections behind.<br>&bull; Fixed missing <code>threading</code> / <code>_retry_timer</code> crash in 5-minute health retest.<br>&bull; Added in-app Changelog modal and direct GitHub link in top bar.</div>
 <div class="cl-entry" style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #2a2a2a"><strong style="color:#fff">v1.0.0</strong> <span style="color:#777;font-size:.78rem">(2026-11-26)</span><br>&bull; Initial release: Jellyfin BoxSet blocking, <code>TmdbCollection</code> stripping, instant JSON restore snapshots, real-time webhook interception, health checks, and full-state export/import.</div>
 </div>
 <div id="cl-pager" style="display:none;justify-content:space-between;align-items:center;margin-top:16px;padding-top:12px;border-top:1px solid #262626">
@@ -465,6 +555,23 @@ function filterList(){{const q=document.getElementById("manual").value.toLowerCa
             self.end_headers()
             return
         params = urllib.parse.parse_qs(body)
+        if parsed.path == "/check-update":
+            ok, info = check_github_update()
+            self.send_response(303)
+            if not ok:
+                self.send_header("Location", "/?upd_err=1")
+            elif _update_state.get("available"):
+                self.send_header("Location", "/?upd_avail=1")
+            else:
+                self.send_header("Location", "/?upd_ok=1")
+            self.end_headers()
+            return
+        if parsed.path == "/apply-update":
+            ok, info = apply_github_update()
+            self.send_response(303)
+            self.send_header("Location", "/?updating=1" if ok else "/?upd_err=1")
+            self.end_headers()
+            return
         if parsed.path == "/settings":
             updates = {
                 "api_key": next(iter(params.get("api_key", ())), "").strip(),
@@ -557,8 +664,11 @@ def _bg_loop():
     while True:
         time.sleep(60)
         clean_collections()
+        if time.time() - _update_state.get("checked", 0) >= 86400:
+            check_github_update()
 
 if __name__ == "__main__":
     clean_collections()
+    threading.Thread(target=check_github_update, daemon=True).start()
     threading.Thread(target=_bg_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()
